@@ -9,14 +9,19 @@ const block=(s,t)=>new RegExp('<'+escRE(t)+'(?:\\s[^>]*)?>([\\s\\S]*?)<\\/'+escR
 const first=(s,t)=>[...s.matchAll(block(s,t))][0]?.[1]??'';
 function titleInfo(s){const status=s.match(/【状态栏开始】([\s\S]*?)【状态栏结束】/)?.[1]??'';const row=status.match(/^\s*(?:卷|第)\s*(\d+)\s*(?:章|卷)?\s*[·.、:：\-]?\s*[《「“]?([^\n《》」”]+)[》」”]?\s*$/m);const en=status.match(/^\s*Chapter\s+(\d+)\s*[·.、:：\-]?\s*([^\n]+)$/im);const banner=first(s,'status_bar').match(/\[Banner\|([^|\]\n]+)/i);let title=(row?.[2]??en?.[2]??banner?.[1]??'').trim().replace(/^[《「“]|[》」”]$/g,'');return {title,num:Number(row?.[1]??en?.[1])||null,time:status.match(/^\s*时间[：:]\s*(.+)$/m)?.[1]?.trim()??first(s,'bbs_end').trim()};}
 function customRules(s,rules,warnings){for(const line of normalize(rules).split('\n').map(x=>x.trim()).filter(Boolean)){if(!/^[\w\u4e00-\u9fff:-]+$/.test(line)){warnings.push('忽略无效标签规则：'+line);continue;}s=s.replace(block(s,line),'');}return s;}
-export function parseMessages(messages,settings={}){const o={...defaults,...settings};let chapters=[],extras=[],warnings=[],types=new Set(),pending=[];let counts={messages:0,images:0,music:0,theaters:0,comments:0,thinking:0,users:0,openings:0,systemSkipped:0}; const bodyTag=/^[\w:-]+$/.test(o.bodyTag)?o.bodyTag:'content',thTag=/^[\w:-]+$/.test(o.theaterTag)?o.theaterTag:'small_theater';
-function make(info,opening=false){let n=opening?0:(info.num??((chapters.at(-1)?.sourceNum??chapters.length)+1));let c={opening,id:'c'+chapters.length,sourceNum:n,title:info.title||(opening?(o.openingFormat==='first'?'开场白':'序章'):'未命名章节'),time:info.time,body:'',summary:''};chapters.push(c);return c;}
+export function parseMessages(messages,settings={}){const o={...defaults,...settings};let chapters=[],extras=[],warnings=[],types=new Set(),pending=[];let counts={messages:0,images:0,music:0,theaters:0,comments:0,thinking:0,users:0,openings:0,systemSkipped:0,hiddenRetained:0}; const bodyTag=/^[\w:-]+$/.test(o.bodyTag)?o.bodyTag:'content',thTag=/^[\w:-]+$/.test(o.theaterTag)?o.theaterTag:'small_theater';
+function make(info,opening=false){let prev=[...chapters].reverse().find(c=>!c.opening);let n=opening?0:(info.num??(prev?.sourceNum!=null?prev.sourceNum+1:null));let c={opening,id:'c'+chapters.length,sourceNum:n,title:info.title||(opening?(o.openingFormat==='first'?'开场白':'序章'):'未命名章节'),time:info.time,body:'',summary:''};chapters.push(c);return c;}
 function cleanMusic(s){if(!o.stripMusic)return s;const patterns=[/【\s*music\s*】[\s\S]*?【\s*\/music\s*】/gi,/\[\s*music\s*\][\s\S]*?\[\s*\/music\s*\]/gi,/<music(?:\s[^>]*)?>[\s\S]*?<\/music\s*>/gi];for(const p of patterns)s=s.replace(p,()=>{counts.music++;return '';});if(/【\s*music\s*】|\[\s*music\s*\]|<music(?:\s[^>]*)?>/i.test(s))warnings.push('检测到未闭合音乐标签，已保留原文，请检查。');return s;}
 let firstTurn=true;
 for(const m of messages){if(!m||typeof m.mes!=='string'||!m.mes.trim())continue;let s=normalize(m.mes);const systemName=/^(?:system|系统|sillytavern)$/i.test(String(m.name??'').trim());
-if(m.is_user===true){firstTurn=false;counts.messages++;if(o.includeUser){pending.push(cleanMusic(s));counts.users++;}continue;}
-const initialInfo=titleInfo(s);const opening=firstTurn&&m.is_user===false&&!systemName&&(m.is_system===true||(!initialInfo.title&&!initialInfo.num));
-if(m.is_system&&!opening){counts.systemSkipped++;continue;}firstTurn=false;counts.messages++;
+const user=m.is_user===true||m.is_user===1||m.is_user==='true'||m.role==='user';
+const infoBefore=titleInfo(s);const story=!!(infoBefore.title||infoBefore.num||first(s,bodyTag));
+const system=!!m.is_system;const actualSystem=!user&&system&&(systemName||m.extra?.type!=null&&!story);
+if(actualSystem){counts.systemSkipped++;continue;}
+if(system||m.extra?.bbs_hidden)counts.hiddenRetained++;
+if(user){firstTurn=false;counts.messages++;if(o.includeUser){pending.push(cleanMusic(s));counts.users++;}continue;}
+const opening=firstTurn&&!story&&(m.is_user===false||m.is_user===0||m.role==='assistant');
+firstTurn=false;counts.messages++;
 if(opening&&!o.includeOpening)continue;
 if(o.stripThinking){s=s.replace(block(s,'thinking'),()=>{counts.thinking++;return '';});if(/<thinking\b/i.test(s))warnings.push('检测到未闭合 thinking 标签，请检查原文。');}
 s=cleanMusic(s);const info=titleInfo(s);const summaries=[...s.matchAll(block(s,'摘要'))].map(x=>tidy(x[1]));const th=new RegExp('<'+escRE(thTag)+'(?::([^>\\n]+))?>([\\s\\S]*?)<\\/'+escRE(thTag)+'(?:\\:\\1)?\\s*>','gi');let found=[];s=s.replace(th,(_,type,inner)=>{let kind=(type||'其他').trim();types.add(kind);counts.theaters++;let summary=first(inner,'summary');let title=htmlText(summary)||kind;let text=htmlText(inner.replace(block(inner,'summary'),''));if(!o.excludedTypes.includes(kind))found.push({kind,title,body:text});return '';});
@@ -29,9 +34,31 @@ if(o.stripStatus)body=body.replace(/【状态栏开始】[\s\S]*?【状态栏结
 body=body.replace(block(body,'摘要'),'').replace(block(body,'bbs_start'),'').replace(block(body,'bbs_end'),'').replace(/<p\b[^>]*>\s*[✧⌖✦☆★\s]*汪汪汪[✧⌖✦☆★\s]*<\/p>/gi,'');body=customRules(body,o.extraRules,warnings);if(opening)body=htmlText(body);body=tidy(body);
 let current=chapters.at(-1);if(body||found.length||pending.length){if(!current||opening||current.opening||!o.merge||((info.title||info.num)&&(info.title&&current.title!==info.title||info.num&&current.sourceNum!==info.num)))current=make(info,opening);else if(info.time)current.time=info.time;if(pending.length){current.body=tidy([current.body,...pending].filter(Boolean).join('\n\n'));pending=[];}if(body){current.body=tidy([current.body,body].filter(Boolean).join('\n\n'));if(opening)counts.openings++;}if(o.keepSummary&&summaries.length)current.summary=tidy([current.summary,...summaries].filter(Boolean).join('\n\n'));for(const f of found)extras.push({...f,id:'e'+extras.length,chapterId:current.id});}}
 if(pending.length){let c=chapters.at(-1);if(!c||c.opening)c=make({});c.body=tidy([c.body,...pending].join('\n\n'));}return {chapters,extras,types:[...types],warnings:[...new Set(warnings)],counts};}
+// Keep the active chat's order, and only recover a saved prefix when overlap is verified.
+export function reconcileHistory(saved,live){
+ const rows=a=>Array.isArray(a)?a.filter(m=>m&&typeof m.mes==='string'):[];
+ const disk=rows(saved),active=rows(live);
+ const same=(a,b)=>a.mes===b.mes&&Boolean(a.is_user)===Boolean(b.is_user)&&String(a.name??'')===String(b.name??'');
+ if(!disk.length)return {messages:active,source:'memory',warning:'未读到已保存历史，无法确认是否包含全部隐藏消息。'};
+ if(!active.length)return {messages:disk,source:'saved',warning:''};
+ // Find the longest overlap between the active prefix and saved chat, including unsaved tail.
+ let match=null;
+ for(let offset=0;offset<disk.length;offset++){
+  let len=0;while(offset+len<disk.length&&len<active.length&&same(disk[offset+len],active[len]))len++;
+  if(len&& (offset+len===disk.length||len===active.length)&&(!match||len>match.len))match={offset,len};
+ }
+ if(match){
+  const {offset,len}=match;
+  // A fully matching active range may be a truncated view; recover the rest of the saved file.
+  if(len===active.length&&offset+len<disk.length)return {messages:[...disk.slice(0,offset),...active],source:'saved+memory',warning:'保存文件还有未对齐的尾部消息，未自动附加，以免恢复已删除内容。请核对范围。'};
+  if(len===active.length)return {messages:[...disk.slice(0,offset),...active],source:'saved',warning:''};
+  return {messages:[...disk.slice(0,offset),...active],source:'saved+memory',warning:''};
+ }
+ return {messages:active,source:'memory',warning:'已保存历史与当前聊天无法安全对齐；仅使用当前内存消息。请确认章节范围，必要时导入完整 JSONL。'};
+}
 export function importText(s,filename=''){s=normalize(s).replace(/^\uFEFF/,'');if(/\.txt$/i.test(filename))return [{mes:s}];if(/\.jsonl$/i.test(filename)){let messages=[],bad=0;for(const line of s.split('\n')){if(!line.trim())continue;try{const m=JSON.parse(line);if(typeof m.mes==='string')messages.push(m);}catch{bad++;}}if(bad)throw Error('JSONL 有 '+bad+' 行无法解析，请检查文件完整性。');if(!messages.length)throw Error('没有找到聊天消息。');return messages;}try{const data=JSON.parse(s);const arr=Array.isArray(data)?data:data.chat??data.messages;if(Array.isArray(arr))return arr;}catch{}if(/\.json$/i.test(filename))throw Error('无法识别 JSON 聊天结构。');return [{mes:s}];}
 function cn(n){if(n<1||n>9999)return String(n);let digits='零一二三四五六七八九',units=['','十','百','千'],out='',zero=false;for(let i=String(n).length-1;i>=0;i--){let d=Math.floor(n/10**i)%10;if(d){if(zero&&out)out+='零';out+=d===1&&i===1&&!out?'十':digits[d]+units[i];zero=false;}else if(out)zero=true;}return out;}
-export function chapterHeading(c,i,o){if(c.opening&&o.openingFormat!=='first')return c.title;let n=o.numbering==='sequence'?i+1:c.sourceNum;return ({chapter:`Chapter ${n} · ${c.title}`,cn:`第${cn(n)}章 · ${c.title}`,arabic:`第${n}章 ${c.title}`,volume:`卷${n} · 《${c.title}》`,title:c.title})[o.format]??c.title;}
+export function chapterHeading(c,i,o){if(c.opening&&o.openingFormat!=='first')return c.title;let n=o.numbering==='sequence'?i+1:c.sourceNum;if(n==null)return c.title;return ({chapter:`Chapter ${n} · ${c.title}`,cn:`第${cn(n)}章 · ${c.title}`,arabic:`第${n}章 ${c.title}`,volume:`卷${n} · 《${c.title}》`,title:c.title})[o.format]??c.title;}
 export function sections(model,o,part='all'){let out=[];const cs=model.chapters,es=model.extras;const hasOpening=cs.some(c=>c.opening);const heading=(c,i)=>chapterHeading(c,i-(hasOpening&&o.openingFormat!=='first'&&cs.slice(0,i).some(x=>x.opening)?1:0),hasOpening&&o.openingFormat==='first'?{...o,numbering:'sequence'}:o);let addExtra=(e,i)=>{const c=cs.find(x=>x.id===e.chapterId);const origin=c?heading(c,cs.indexOf(c)):'';out.push({heading:`番外${cn(i+1)} · ${e.title}`,meta:[e.kind,origin].filter(Boolean).join('｜'),body:e.body});};if(part!=='extras')cs.forEach((c,i)=>{out.push({heading:heading(c,i),meta:o.keepTime?c.time:'',body:c.body+(o.keepSummary&&c.summary?'\n\n【摘要】\n'+c.summary:'')});if(o.placement==='chapter'&&part==='all')es.filter(e=>e.chapterId===c.id).forEach(e=>addExtra(e,es.indexOf(e)));});if(part==='extras'||part==='all'&&o.placement!=='chapter'&&o.placement!=='separate'){let ordered=o.placement==='category'?[...es].sort((a,b)=>a.kind.localeCompare(b.kind,'zh-CN')):es;if(ordered.length)out.push({heading:'番外篇',body:'',meta:''});ordered.forEach(addExtra);}return out;}
 export function renderText(name,sections,md=false){return [md?'# '+name:name,...sections.map(s=>[md?'## '+s.heading:s.heading,s.meta,s.body].filter(Boolean).join('\n\n'))].join('\n\n\n');}
 // Minimal dependency-free ZIP, using stored entries. No network or external libraries.
