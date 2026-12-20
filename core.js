@@ -11,7 +11,11 @@ function titleInfo(s){const status=s.match(/【状态栏开始】([\s\S]*?)【�
 function customRules(s,rules,warnings){for(const line of normalize(rules).split('\n').map(x=>x.trim()).filter(Boolean)){if(!/^[\w\u4e00-\u9fff:-]+$/.test(line)){warnings.push('忽略无效标签规则：'+line);continue;}s=s.replace(block(s,line),'');}return s;}
 export function parseMessages(messages,settings={}){const o={...defaults,...settings};let chapters=[],extras=[],warnings=[],types=new Set(),pending=[];let counts={messages:0,images:0,music:0,theaters:0,comments:0,thinking:0,users:0,openings:0,systemSkipped:0,hiddenRetained:0}; const bodyTag=/^[\w:-]+$/.test(o.bodyTag)?o.bodyTag:'content',thTag=/^[\w:-]+$/.test(o.theaterTag)?o.theaterTag:'small_theater';
 function make(info,opening=false){let prev=[...chapters].reverse().find(c=>!c.opening);let n=opening?0:(info.num??(prev?.sourceNum!=null?prev.sourceNum+1:null));let c={opening,id:'c'+chapters.length,sourceNum:n,title:info.title||(opening?(o.openingFormat==='first'?'开场白':'序章'):'未命名章节'),time:info.time,body:'',summary:''};chapters.push(c);return c;}
-function cleanMusic(s){if(!o.stripMusic)return s;const patterns=[/【\s*music\s*】[\s\S]*?【\s*\/music\s*】/gi,/\[\s*music\s*\][\s\S]*?\[\s*\/music\s*\]/gi,/<music(?:\s[^>]*)?>[\s\S]*?<\/music\s*>/gi];for(const p of patterns)s=s.replace(p,()=>{counts.music++;return '';});if(/【\s*music\s*】|\[\s*music\s*\]|<music(?:\s[^>]*)?>/i.test(s))warnings.push('检测到未闭合音乐标签，已保留原文，请检查。');return s;}
+function cleanMusic(s){if(!o.stripMusic)return s;const patterns=[/【\s*music\s*】[\s\S]*?【\s*\/music\s*】/gi,/\[\s*music\s*\][\s\S]*?\[\s*\/music\s*\]/gi,/<music(?:\s[^>]*)?>[\s\S]*?<\/music\s*>/gi];for(const p of patterns)s=s.replace(p,()=>{counts.music++;return '';});
+// For unclosed music markers, remove only explicit standalone URL lines, not surrounding prose.
+s=s.replace(/^[\t ]*(?:\[\s*music\s*\]|【\s*music\s*】|<music\s*>)[\t ]*(?:\n[\t ]*)?(?:https?:\/\/[^\s<>\[\]【】]+[\t ]*)(?:\n[\t ]*https?:\/\/[^\s<>\[\]【】]+[\t ]*)*(?=\n|$)/gim,()=>{counts.music++;return '';});
+if(/【\s*music\s*】|\[\s*music\s*\]|<music(?:\s[^>]*)?>/i.test(s))warnings.push('检测到未闭合音乐标签，无法确定范围，已保留剩余原文，请检查。');return s;}
+
 let firstTurn=true;
 for(const m of messages){if(!m||typeof m.mes!=='string'||!m.mes.trim())continue;let s=normalize(m.mes);const systemName=/^(?:system|系统|sillytavern)$/i.test(String(m.name??'').trim());
 const user=m.is_user===true||m.is_user===1||m.is_user==='true'||m.role==='user';
